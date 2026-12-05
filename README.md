@@ -20,8 +20,8 @@ category **Developer Tooling & Host Tools**. Deadline: **16 Dec 2026
 | `qnx_system_resources` | RAM total/free/used, RAM used %, CPU count, uptime |
 | `qnx_system_info` | Hostname, OS name/version, architecture |
 
-Phase 2 adds control: `qnx_service_control` (start/stop services) and a
-live QEMU target demo on video.
+Phase 2 adds a live QEMU target demo on video. Control tools
+(`qnx_service_control`, start/stop services) land in Phase 3.
 
 ## Architecture
 
