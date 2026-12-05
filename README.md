@@ -46,32 +46,32 @@ QNX 8.0 QEMU guest.
 - **Host:** Ubuntu 24.04, QEMU 8.2.2 with KVM
 - **Bridge language:** Python 3.10+ (MCP Python SDK v2, MCPServer)
 
-## Status — Phase 1 (5 Dec 2026)
+## Status — Phase 2 DONE (5 Dec 2026)
 
+- [x] QNX SDP 8.0 installed on the build box (`/root/qnx800`, 3.6 GB)
+- [x] Hello World builds with the real QNX 8.0 toolchain
+      (`qcc -Vgcc_ntox86_64`) and runs on the live QNX 8.0 target
+      (`/data/hello` prints "Hello from QNX 8.0 — QNX Agent Bridge")
+- [x] QEMU 8.2.2 boot image built with mkqnximage (QNX 8.0.0, x86_64,
+      sshd) and boots on the build box (KVM)
+- [x] `SSHQNXTarget` verified against the LIVE target: 21 real processes,
+      real RAM (1023 MB total), real hostname/OS via `pidin` / `pidin info`
+      over SSH (host port 2223 → guest 22)
+- [x] MCP end-to-end probe passes against the live target: a real MCP
+      client handshakes over stdio and calls all 3 tools, receiving live
+      QNX data (`tests/test_mcp_client.py` with `QNX_TARGET=ssh`)
 - [x] QEMU 8.2.2 installed on the build box (KVM available)
 - [x] MCP server skeleton: 3 tools, working against `MockQNXTarget`
-- [x] `pidin` / `pidin info` / `showmem` parsers unit-tested against
-      sample text in the documented QNX formats
-- [x] `SSHQNXTarget` implemented (SSH + parsers) — **not yet verified
-      against a live target**
-- [ ] **BLOCKED: QNX SDP 8.0 download needs a myQNX account.**
-      Creating the account is the user's job (see below). Until then,
-      no real QNX toolchain, no QEMU boot image, no verified Hello World.
+- [x] `pidin` / `pidin info` / `showmem` parsers unit-tested
 
-### The blocker — what the user needs to do
-
-1. Go to https://www.qnx.com/getqnx and create / sign in to a **myQNX
-   account**.
-2. Accept the QNX Everywhere licence and **deploy** it to the account
-   (accepting alone is not enough — deploy it).
-3. Download the **QNX Software Center** installer for Linux Hosts
-   (~104 MB) from the myQNX account.
-4. Tell the agent the account is ready — the agent will then install
-   QNX SDP 8.0 on the build box (`~/qnx800`, ~6.4 GB) and verify
-   Hello World on QNX in QEMU.
-
-Without a deployed licence, the Software Center install fails — there
-is no public direct download of SDP 8.0.
+Notes:
+- `showmem` is not in the default mkqnximage QEMU image, so
+  `SSHQNXTarget.system_resources()` falls back to `pidin info`
+  (FreeMem/TotalMem) when `showmem` is missing. The `pidin info`
+  parser matches both `Mb` and `MB`.
+- On the NexNodo build box, host port 2222 is taken by the box's own
+  SSH forwarder, so the QEMU guest SSH is forwarded on host port **2223**
+  (`QNX_SSH_PORT=2223`). The code default stays 2222.
 
 ## Run the bridge (mock target — works now)
 
@@ -88,14 +88,16 @@ Test it (no QNX install needed):
 python tests/test_tools.py        # parser + tool tests, mock target
 ```
 
-## Run against a real QNX target (once SDP + QEMU are up)
+## Run against a real QNX target
+
+Boot the QEMU guest first (see `qnx/README.md`), then:
 
 ```sh
-QNX_TARGET=ssh QNX_SSH_HOST=127.0.0.1 QNX_SSH_PORT=2222 \
+QNX_TARGET=ssh QNX_SSH_HOST=127.0.0.1 QNX_SSH_PORT=2223 \
   python -m qnx_agent_bridge
 ```
 
-The QEMU guest must run `sshd` (see `qnx/README.md` for the image plan).
+(Port 2223 on the NexNodo build box; the code default is 2222.)
 
 ## Build Hello World for QNX (once SDP 8.0 is installed)
 
@@ -109,8 +111,8 @@ See `qnx/README.md`.
 ## Roadmap
 
 - **Phase 1 (5 Dec):** setup + skeleton — this repo.
-- **Phase 2 (6–8 Dec):** SDP install, QEMU boot image, Hello World
-  verified on QNX, `SSHQNXTarget` verified live.
+- **Phase 2 (5 Dec):** SDP install, QEMU boot image, Hello World
+  verified on QNX, `SSHQNXTarget` verified live — DONE.
 - **Phase 3 (9–12 Dec):** control tools (start/stop services), health
   checks, demo script.
 - **Phase 4 (13–14 Dec):** end-to-end test + demo video (≤3 min).

@@ -8,3 +8,7 @@ build/
 *.log
 .DS_Store
 node_modules/
+qemu-image/output/
+qemu-image/local/
+qnx/hello
+*.run

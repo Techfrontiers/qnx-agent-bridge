@@ -147,7 +147,7 @@ def parse_pidin_info(text: str) -> dict:
     m = re.search(r"Release:(\S+)", text)
     if m:
         out["os_version"] = m.group(1)
-    m = re.search(r"FreeMem:(\d+)Mb/(\d+)Mb", text)
+    m = re.search(r"FreeMem:(\d+)[Mm][Bb]/(\d+)[Mm][Bb]", text)
     if m:
         out["free_ram_kb"] = int(m.group(1)) * 1024
         out["total_ram_kb"] = int(m.group(2)) * 1024
@@ -254,7 +254,13 @@ class SSHQNXTarget(QNXTarget):
         return parse_pidin(self._run("pidin"))
 
     def system_resources(self) -> SystemResources:
-        mem = parse_showmem(self._run("showmem"))
+        # showmem is not in the default mkqnximage QEMU image; fall back
+        # to pidin info (which always reports FreeMem/TotalMem) when it
+        # is missing.
+        try:
+            mem = parse_showmem(self._run("showmem"))
+        except RuntimeError:
+            mem = {}
         info = parse_pidin_info(self._run("pidin info"))
         total = mem.get("total_ram_kb") or info.get("total_ram_kb") or 0
         free = mem.get("free_ram_kb") or info.get("free_ram_kb") or 0

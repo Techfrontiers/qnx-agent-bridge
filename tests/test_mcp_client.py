@@ -24,7 +24,9 @@ REPO_ROOT = os.path.join(os.path.dirname(__file__), "..")
 async def main() -> None:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO_ROOT, "src")
-    env["QNX_TARGET"] = "mock"
+    # Target honours QNX_TARGET from the environment (default mock).
+    # For a live-target probe: QNX_TARGET=ssh QNX_SSH_PORT=2223 ...
+    env["QNX_TARGET"] = os.environ.get("QNX_TARGET", "mock")
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "qnx_agent_bridge"],
@@ -50,15 +52,26 @@ async def main() -> None:
                 print(f"{tool_name}: {json.dumps(payload)[:200]}...")
 
             # Spot-check the numbers an agent would see.
+            # Mock target: exact values. Live target (QNX_TARGET=ssh):
+            # structural checks against real data (RAM/process counts
+            # differ per target).
             res = await session.call_tool("qnx_system_resources", {})
             data = json.loads(res.content[0].text)
-            assert data["total_ram_kb"] == 512 * 1024
-            assert data["ram_used_percent"] == 39.1
-
             procs = await session.call_tool("qnx_list_processes", {})
             pdata = json.loads(procs.content[0].text)
-            assert pdata["count"] == 10
-            assert pdata["processes"][0]["name"] == "procnto-smp"
+            if env["QNX_TARGET"] == "ssh":
+                assert data["total_ram_kb"] > 0, data
+                assert 0.0 <= data["ram_used_percent"] <= 100.0, data
+                assert pdata["count"] > 0, pdata
+                assert "procnto" in pdata["processes"][0]["name"], pdata
+                print(f"LIVE target checks passed: "
+                      f"{data['total_ram_kb']} KB total, "
+                      f"{pdata['count']} processes.")
+            else:
+                assert data["total_ram_kb"] == 512 * 1024
+                assert data["ram_used_percent"] == 39.1
+                assert pdata["count"] == 10
+                assert pdata["processes"][0]["name"] == "procnto-smp"
 
     print("MCP client probe passed: handshake + 3 tools over stdio.")
 
