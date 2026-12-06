@@ -140,9 +140,8 @@ See `qnx/README.md`.
   verified on QNX, `SSHQNXTarget` verified live — DONE.
 - **Phase 3 (6 Dec):** control tools (`qnx_service_control`), heartbeat
   demo service, live verification — DONE.
-- **Phase 4 (6 Dec):** end-to-end test + demo video (2:36, 1280x720,
-  English, Aria narration) — DONE.
-- **Phase 5 (6 Dec):** submit to Devpost before 16 Dec 02:00 Bangkok.
+- **Phase 4 (6 Dec):** end-to-end test + demo video (≤3 min) — DONE. Demo video (2:36, public): https://youtu.be/21-_xBEwu1M
+- **Phase 5 (15 Dec):** submit to Devpost before 16 Dec 02:00 Bangkok.
 
 ## License
 
