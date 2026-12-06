@@ -2,12 +2,14 @@
 
 Exposes a live QNX 8.0 system to AI agents through the Model Context
 Protocol (MCP). An agent asks in plain language; the bridge answers with
-live data from the target.
+live data from the target — and, since Phase 3, can also control services
+on it.
 
-Tools (Phase 1):
+Tools:
   * qnx_list_processes   — processes running on the QNX target
   * qnx_system_resources — RAM / CPU usage of the QNX target
   * qnx_system_info      — QNX system identification (hostname, OS, arch)
+  * qnx_service_control  — start/stop/restart/status a service (Phase 3)
 
 Target selection (env):
   QNX_TARGET=mock   (default) in-process fake QNX 8.0 target — no QNX
@@ -68,7 +70,7 @@ def qnx_list_processes() -> dict:
 
 @mcp.tool()
 def qnx_system_resources() -> dict:
-    """Report RAM and CPU usage of the QNX 8.0 target.
+    """Report RAM and CPU usage of the QNX target.
 
     Returns total/free/used RAM in KB, RAM used as a percentage, CPU count
     and uptime in seconds.
@@ -87,6 +89,24 @@ def qnx_system_info() -> dict:
     target = get_target()
     info = target.system_info()
     return {"target": target.name, **info.to_dict()}
+
+
+@mcp.tool()
+def qnx_service_control(action: str, service: str) -> dict:
+    """Start, stop, restart or check a service on the QNX 8.0 target.
+
+    action: "start", "stop", "restart" or "status".
+    service: which service to control. Only services the bridge is
+    allowed to control work — currently "qnx-heartbeat", a demo service
+    that logs a heartbeat line every 5 seconds. System services
+    (procnto, sshd, drivers, slogger2) are refused: stopping them would
+    kill the target or the bridge's own connection. start/stop are
+    idempotent: starting a running service (or stopping a stopped one)
+    just reports its current state.
+    """
+    target = get_target()
+    st = target.service_control(action, service)
+    return {"target": target.name, **st.to_dict()}
 
 
 def main() -> None:

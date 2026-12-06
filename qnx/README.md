@@ -1,6 +1,6 @@
-# QNX side — Hello World + boot image
+# QNX side — Hello World + boot image + heartbeat service
 
-## Status (Phase 2 — DONE 5 Dec 2026)
+## Status (Phase 3 — DONE 6 Dec 2026)
 
 - QNX SDP 8.0 installed on the build box (`/root/qnx800`, 3.6 GB).
 - `hello.c` builds with `qcc -Vgcc_ntox86_64` and runs on the live
@@ -10,6 +10,11 @@
   and `sshd` answers on host port 2223 (forwarded to guest 22).
   Root login uses the box key `/root/.ssh/id_ed25519`
   (`--ssh-ident` at image build time).
+- `heartbeat.c` (Phase 3 demo service) builds with the same toolchain
+  and runs on the live target at `/data/qnx-heartbeat`: it appends a
+  heartbeat line to `/data/heartbeat.log` every 5 seconds until killed
+  with `slay qnx-heartbeat`. It is the only service the MCP bridge is
+  allowed to control (see `../src/qnx_agent_bridge/target.py`).
 
 Build Hello World (on the build box):
 
@@ -17,6 +22,24 @@ Build Hello World (on the build box):
 source ~/qnx800/qnxsdp-env.sh
 cd qnx
 ./build.sh        # builds hello.c with qcc -Vgcc_ntox86_64
+```
+
+Build + deploy the heartbeat service (guest must be booted):
+
+```sh
+source ~/qnx800/qnxsdp-env.sh
+cd qnx
+./build-heartbeat.sh   # builds heartbeat.c, scp to /data/qnx-heartbeat
+```
+
+Control it by hand on the target (what the bridge does via MCP):
+
+```sh
+ssh -p 2223 root@127.0.0.1
+on -d /data/qnx-heartbeat   # start (detached)
+pidin | grep heartbeat      # check it is running
+cat /data/heartbeat.log     # heartbeat lines, one every 5 s
+slay qnx-heartbeat          # stop
 ```
 
 Rebuild the QEMU image (on the build box):
@@ -42,3 +65,4 @@ setsid qemu-system-x86_64 -smp 2 --enable-kvm --cpu host -m 1G \
   -kernel output/ifs.bin -nographic -serial file:output/qemu.out \
   >/dev/null 2>&1 < /dev/null &
 ssh -p 2223 -o BatchMode=yes root@127.0.0.1 hostname  # qnx-qemu
+```

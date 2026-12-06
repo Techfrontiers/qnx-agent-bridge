@@ -7,6 +7,8 @@ control a live **QNX 8.0** system — in plain language.
 > expert with special tools can see inside it. With this bridge, an
 > operator just asks an AI agent *"how is the robot doing?"* and the
 > agent asks QNX through the bridge and answers in plain language.
+> And when the agent finds a stuck service, it can restart it — through
+> the same bridge.
 
 Built for the **QNX Global Hackathon** (https://qnx.devpost.com/),
 category **Developer Tooling & Host Tools**. Deadline: **16 Dec 2026
@@ -14,14 +16,21 @@ category **Developer Tooling & Host Tools**. Deadline: **16 Dec 2026
 
 ## What it does
 
-| MCP tool | What the agent learns |
+| MCP tool | What the agent learns / does |
 | --- | --- |
 | `qnx_list_processes` | Processes on the QNX target (pid, name, state, priority, memory) |
 | `qnx_system_resources` | RAM total/free/used, RAM used %, CPU count, uptime |
 | `qnx_system_info` | Hostname, OS name/version, architecture |
+| `qnx_service_control` | Start / stop / restart / status a service on the target (Phase 3) |
 
-Phase 2 adds a live QEMU target demo on video. Control tools
-(`qnx_service_control`, start/stop services) land in Phase 3.
+`qnx_service_control` takes `action` (`start`, `stop`, `restart`,
+`status`) and `service` (currently only `qnx-heartbeat`, a demo
+service that logs a heartbeat line every 5 seconds). QNX has no
+systemd — a "service" here is a long-running process the bridge starts
+detached (`on -d`) and stops (`slay`). System services (procnto,
+sshd, drivers, slogger2) are **refused by design**: stopping them
+would kill the target or the bridge's own SSH connection. Start/stop
+are idempotent.
 
 ## Architecture
 
@@ -32,7 +41,8 @@ AI agent  ── MCP (stdio) ──▶  qnx-agent-bridge (this repo)
                       ▼                         ▼
                MockQNXTarget            SSHQNXTarget
             (dev / tests, no         (real QNX 8.0 over SSH:
-             QNX install needed)     pidin / pidin info / showmem)
+             QNX install needed)     pidin / pidin info / showmem,
+                                     on / slay for services)
 ```
 
 The bridge talks to the target through a small `QNXTarget` interface,
@@ -46,7 +56,7 @@ QNX 8.0 QEMU guest.
 - **Host:** Ubuntu 24.04, QEMU 8.2.2 with KVM
 - **Bridge language:** Python 3.10+ (MCP Python SDK v2, MCPServer)
 
-## Status — Phase 2 DONE (5 Dec 2026)
+## Status — Phase 3 DONE (6 Dec 2026)
 
 - [x] QNX SDP 8.0 installed on the build box (`/root/qnx800`, 3.6 GB)
 - [x] Hello World builds with the real QNX 8.0 toolchain
@@ -58,11 +68,17 @@ QNX 8.0 QEMU guest.
       real RAM (1023 MB total), real hostname/OS via `pidin` / `pidin info`
       over SSH (host port 2223 → guest 22)
 - [x] MCP end-to-end probe passes against the live target: a real MCP
-      client handshakes over stdio and calls all 3 tools, receiving live
+      client handshakes over stdio and calls all 4 tools, receiving live
       QNX data (`tests/test_mcp_client.py` with `QNX_TARGET=ssh`)
 - [x] QEMU 8.2.2 installed on the build box (KVM available)
-- [x] MCP server skeleton: 3 tools, working against `MockQNXTarget`
+- [x] MCP server skeleton: 3 read tools, working against `MockQNXTarget`
 - [x] `pidin` / `pidin info` / `showmem` parsers unit-tested
+- [x] Phase 3 control tool: `qnx_service_control` (start/stop/restart/
+      status) with an explicit allowlist — only `qnx-heartbeat` is
+      controllable; system services are refused. Verified live: start
+      makes the heartbeat appear in `pidin` (and in `/data/heartbeat.log`),
+      stop removes it; the MCP probe checks both directions plus the
+      sshd refusal.
 
 Notes:
 - `showmem` is not in the default mkqnximage QEMU image, so
@@ -85,7 +101,8 @@ python -m qnx_agent_bridge        # MCP server on stdio
 Test it (no QNX install needed):
 
 ```sh
-python tests/test_tools.py        # parser + tool tests, mock target
+python tests/test_tools.py        # parser + tool + service tests, mock target
+PYTHONPATH=src .venv/bin/python tests/test_mcp_client.py   # MCP probe, mock
 ```
 
 ## Run against a real QNX target
@@ -99,11 +116,19 @@ QNX_TARGET=ssh QNX_SSH_HOST=127.0.0.1 QNX_SSH_PORT=2223 \
 
 (Port 2223 on the NexNodo build box; the code default is 2222.)
 
-## Build Hello World for QNX (once SDP 8.0 is installed)
+Live probe against the real target:
+
+```sh
+QNX_TARGET=ssh QNX_SSH_HOST=127.0.0.1 QNX_SSH_PORT=2223 \
+  PYTHONPATH=src .venv/bin/python tests/test_mcp_client.py
+```
+
+## Build Hello World + the heartbeat service for QNX
 
 ```sh
 source ~/qnx800/qnxsdp-env.sh
-cd qnx && ./build.sh
+cd qnx && ./build.sh             # hello.c
+./build-heartbeat.sh             # heartbeat.c → /data/qnx-heartbeat on the target
 ```
 
 See `qnx/README.md`.
@@ -113,8 +138,8 @@ See `qnx/README.md`.
 - **Phase 1 (5 Dec):** setup + skeleton — this repo.
 - **Phase 2 (5 Dec):** SDP install, QEMU boot image, Hello World
   verified on QNX, `SSHQNXTarget` verified live — DONE.
-- **Phase 3 (9–12 Dec):** control tools (start/stop services), health
-  checks, demo script.
+- **Phase 3 (6 Dec):** control tools (`qnx_service_control`), heartbeat
+  demo service, live verification — DONE.
 - **Phase 4 (13–14 Dec):** end-to-end test + demo video (≤3 min).
 - **Phase 5 (15 Dec):** submit to Devpost before 16 Dec 02:00 Bangkok.
 

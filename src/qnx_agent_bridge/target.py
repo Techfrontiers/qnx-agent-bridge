@@ -3,22 +3,29 @@
 A QNXTarget is anything the bridge can ask about a QNX 8.0 system:
 a live target reached over SSH, or a mock used for development and tests.
 
-Two implementations ship in Phase 1:
+Two implementations ship:
 
 * MockQNXTarget — in-process fake whose data is modelled on real QNX
   ``pidin`` / ``showmem`` output shapes. Used for development and for
   testing the MCP layer without a live QNX target.
 * SSHQNXTarget — runs ``pidin`` / ``pidin info`` / ``showmem`` on a real
-  QNX target over SSH and parses the output. The *parsers* are unit-tested
-  against sample text in the documented QNX formats; the live SSH path is
-  NOT yet verified against a real target (that needs QNX SDP 8.0 + QEMU,
-  which is Phase 1's remaining blocker — see README.md).
+  QNX target over SSH and parses the output. Verified against the live
+  QNX 8.0 QEMU guest in Phase 2 (see README.md).
+
+Phase 3 adds service control: ``service_control(action, service)`` can
+start, stop, restart and check a service on the target. QNX has no
+systemd — a "service" here is a long-running process the bridge starts
+detached (``on -d``) and stops (``slay``). Only services in
+``CONTROLLABLE_SERVICES`` may be controlled; system services (procnto,
+sshd, drivers, slogger2) are refused, because stopping them would kill
+the target or the bridge's own SSH path.
 """
 
 from __future__ import annotations
 
 import re
 import subprocess
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Optional
@@ -88,6 +95,40 @@ class SystemInfo:
         }
 
 
+@dataclass
+class ServiceStatus:
+    """State of a controllable service after a control action."""
+
+    name: str
+    state: str  # "running" | "stopped"
+    pid: Optional[int] = None
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "service": self.name,
+            "state": self.state,
+            "pid": self.pid,
+            "note": self.note,
+        }
+
+
+# Services the bridge is allowed to control. Keys are the service name
+# (matched against the basename of the process name in pidin output).
+# "start_cmd" is run detached on the target (QNX `on -d`); stopping uses
+# `slay <name>`. Anything not listed here is refused by service_control.
+CONTROLLABLE_SERVICES = {
+    "qnx-heartbeat": {
+        "start_cmd": "/data/qnx-heartbeat",
+        "description": (
+            "Demo service: appends a heartbeat line to "
+            "/data/heartbeat.log every 5 seconds. "
+            "Built from qnx/heartbeat.c, deployed at /data/qnx-heartbeat."
+        ),
+    },
+}
+
+
 class QNXTarget(ABC):
     """Anything that can answer questions about a QNX system."""
 
@@ -105,12 +146,41 @@ class QNXTarget(ABC):
     def system_info(self) -> SystemInfo:
         ...
 
+    @abstractmethod
+    def service_control(self, action: str, service: str) -> ServiceStatus:
+        """Start, stop, restart or check a service.
+
+        action: "start" | "stop" | "restart" | "status".
+        Raises ValueError for an unknown action or a service that is not
+        in CONTROLLABLE_SERVICES, RuntimeError if the action fails on
+        the target. start/stop are idempotent.
+        """
+        ...
+
+
+def _check_service_args(action: str, service: str) -> str:
+    """Validate a service_control call; returns the normalized action."""
+    action = action.lower()
+    if action not in ("start", "stop", "restart", "status"):
+        raise ValueError(
+            f"unknown action {action!r} (want start|stop|restart|status)"
+        )
+    if service not in CONTROLLABLE_SERVICES:
+        raise ValueError(
+            f"service {service!r} is not controllable through this bridge; "
+            f"controllable services: {', '.join(sorted(CONTROLLABLE_SERVICES))}. "
+            "System services (procnto, sshd, drivers, slogger2) are never "
+            "controllable — stopping them would kill the target or the "
+            "bridge's own connection."
+        )
+    return action
+
 
 # ---------------------------------------------------------------------------
 # Parsers for real QNX command output.
 # These are pure functions, unit-tested in tests/test_tools.py against sample
-# text in the documented QNX formats. They will be validated against a live
-# target in Phase 2 (QNX SDP 8.0 + QEMU).
+# text in the documented QNX formats, and validated against the live target
+# in Phase 2 (QNX SDP 8.0 + QEMU).
 # ---------------------------------------------------------------------------
 
 _PIDIN_LINE = re.compile(
@@ -123,6 +193,8 @@ def parse_pidin(text: str) -> list[ProcessInfo]:
 
     Columns: pid, tid, name, prio, STATE, Blocked. One row per thread, so
     the same pid appears several times — we keep the first row per pid.
+    Names may carry a path prefix (e.g. ``/proc/boot/procnto-smp-instr``
+    or ``data/qnx-heartbeat``); callers match on the basename.
     """
     seen: dict[int, ProcessInfo] = {}
     for m in _PIDIN_LINE.finditer(text):
@@ -193,12 +265,26 @@ class MockQNXTarget(QNXTarget):
 
     name = "mock-qnx-8.0-qemu"
 
+    def __init__(self) -> None:
+        self._services: dict[str, ServiceStatus] = {
+            svc: ServiceStatus(name=svc, state="stopped")
+            for svc in CONTROLLABLE_SERVICES
+        }
+
     def list_processes(self) -> list[ProcessInfo]:
-        return [
+        procs = [
             ProcessInfo(pid=pid, name=name, state=state, priority=prio,
                         memory_kb=256 + pid * 16)
             for pid, name, state, prio in _MOCK_PROCESSES
         ]
+        # A running mock service shows up in the process list, like the
+        # real one does in pidin.
+        for svc, st in self._services.items():
+            if st.state == "running":
+                procs.append(ProcessInfo(
+                    pid=st.pid or 4242, name=svc, state="NANOSLEEP",
+                    priority="10r", memory_kb=512))
+        return sorted(procs, key=lambda p: p.pid)
 
     def system_resources(self) -> SystemResources:
         return SystemResources(
@@ -217,10 +303,33 @@ class MockQNXTarget(QNXTarget):
             uptime_seconds=3600,
         )
 
+    def service_control(self, action: str, service: str) -> ServiceStatus:
+        action = _check_service_args(action, service)
+        st = self._services[service]
+        if action == "status":
+            return st
+        if action == "stop" or action == "restart":
+            if st.state == "stopped":
+                if action == "stop":
+                    return ServiceStatus(name=service, state="stopped",
+                                         note="already stopped")
+            else:
+                st = ServiceStatus(name=service, state="stopped")
+                self._services[service] = st
+                if action == "stop":
+                    return st
+        # start (or restart after the stop above)
+        if st.state == "running":
+            return ServiceStatus(name=service, state="running", pid=st.pid,
+                                 note="already running")
+        st = ServiceStatus(name=service, state="running", pid=4242)
+        self._services[service] = st
+        return st
+
 
 # ---------------------------------------------------------------------------
 # SSH target — real QNX 8.0 over SSH (QEMU guest with sshd, localhost:2222).
-# NOT yet verified against a live target (needs QNX SDP 8.0 + QEMU image).
+# Verified against the live target in Phase 2.
 # ---------------------------------------------------------------------------
 
 class SSHQNXTarget(QNXTarget):
@@ -281,3 +390,75 @@ class SSHQNXTarget(QNXTarget):
             arch=info.get("arch", "x86_64"),
             uptime_seconds=0,
         )
+
+    def _find_service_pid(self, service: str) -> Optional[int]:
+        """PID of a running service, matched on the process basename."""
+        for proc in parse_pidin(self._run("pidin")):
+            if proc.name.split("/")[-1] == service:
+                return proc.pid
+        return None
+
+    def _slay(self, service: str) -> None:
+        """Kill a service by name.
+
+        QNX slay's exit code is not a success signal in this image:
+        it exits 1 when it kills a process and 0 when it finds
+        nothing — so the exit code is ignored here. Whether the
+        process is actually gone is checked with pidin afterwards.
+        """
+        subprocess.run(
+            ["ssh", "-p", str(self.port),
+             "-o", "BatchMode=yes",
+             "-o", "StrictHostKeyChecking=no",
+             "-o", f"ConnectTimeout={self.timeout}",
+             f"{self.user}@{self.host}", f"slay {service}"],
+            capture_output=True, text=True, timeout=self.timeout + 5,
+        )
+
+    def service_control(self, action: str, service: str) -> ServiceStatus:
+        action = _check_service_args(action, service)
+        spec = CONTROLLABLE_SERVICES[service]
+
+        if action == "status":
+            pid = self._find_service_pid(service)
+            return ServiceStatus(
+                name=service,
+                state="running" if pid is not None else "stopped",
+                pid=pid,
+            )
+
+        if action == "stop" or action == "restart":
+            pid = self._find_service_pid(service)
+            if pid is None:
+                if action == "stop":
+                    return ServiceStatus(name=service, state="stopped",
+                                         note="already stopped")
+            else:
+                self._slay(service)
+                if self._find_service_pid(service) is not None:
+                    raise RuntimeError(
+                        f"slay {service} did not stop pid {pid}"
+                    )
+                if action == "stop":
+                    return ServiceStatus(name=service, state="stopped")
+
+        # start (or restart after the stop above)
+        pid = self._find_service_pid(service)
+        if pid is not None:
+            return ServiceStatus(name=service, state="running", pid=pid,
+                                 note="already running")
+        # Detach stdio: a daemon started over SSH inherits the session's
+        # pipes, and ssh waits for them — without the redirect the call
+        # hangs until the daemon is killed.
+        self._run(f"on -d {spec['start_cmd']} </dev/null >/dev/null 2>&1")
+        pid = None
+        for _ in range(5):
+            time.sleep(1)
+            pid = self._find_service_pid(service)
+            if pid is not None:
+                break
+        if pid is None:
+            raise RuntimeError(
+                f"{service} did not appear in pidin after start"
+            )
+        return ServiceStatus(name=service, state="running", pid=pid)

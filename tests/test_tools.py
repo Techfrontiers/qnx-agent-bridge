@@ -1,15 +1,17 @@
-"""Tests for QNX Agent Bridge (Phase 1).
+"""Tests for QNX Agent Bridge (Phases 1–3).
 
 Run on the build box:  python -m pytest tests/ -v
 or without pytest:    python tests/test_tools.py
 
-Two layers:
+Three layers:
 1. Parser tests — the pidin / pidin info / showmem parsers against sample
    text in the documented QNX formats. These samples are modelled on the
-   documented formats (not captured from a live system); they will be
+   documented formats (not captured from a live system); they were
    validated against a live QNX 8.0 target in Phase 2.
-2. MCP tool tests — the three tools against MockQNXTarget, asserting the
-   shape of the data an AI agent receives.
+2. MCP tool tests — the tools against MockQNXTarget, asserting the shape
+   of the data an AI agent receives.
+3. Service control tests (Phase 3) — start/stop/restart/status against
+   the mock target, plus refusal of protected/unknown services.
 """
 
 import os
@@ -20,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from qnx_agent_bridge.server import (
     get_target,
     qnx_list_processes,
+    qnx_service_control,
     qnx_system_info,
     qnx_system_resources,
 )
@@ -95,9 +98,74 @@ def test_tools_against_mock():
     assert info["arch"] == "x86_64"
 
 
+def test_service_control_mock():
+    target = MockQNXTarget()
+
+    st = target.service_control("status", "qnx-heartbeat")
+    assert st.state == "stopped" and st.pid is None
+
+    st = target.service_control("start", "qnx-heartbeat")
+    assert st.state == "running" and st.pid is not None
+
+    # Idempotent: starting a running service just reports it.
+    st = target.service_control("start", "qnx-heartbeat")
+    assert st.state == "running" and st.note == "already running"
+
+    # A running service shows up in the process list.
+    names = [p.name for p in target.list_processes()]
+    assert "qnx-heartbeat" in names
+
+    st = target.service_control("restart", "qnx-heartbeat")
+    assert st.state == "running" and st.pid is not None
+
+    st = target.service_control("stop", "qnx-heartbeat")
+    assert st.state == "stopped" and st.pid is None
+
+    # Idempotent: stopping a stopped service just reports it.
+    st = target.service_control("stop", "qnx-heartbeat")
+    assert st.state == "stopped" and st.note == "already stopped"
+
+    names = [p.name for p in target.list_processes()]
+    assert "qnx-heartbeat" not in names
+
+
+def test_service_control_refuses_protected_and_unknown():
+    target = MockQNXTarget()
+    # System services must never be controllable — stopping sshd would
+    # kill the bridge's own connection; stopping procnto kills QNX.
+    for bad in ("sshd", "procnto-smp", "slogger2", "pci-server",
+                "devc-ser8250", "no-such-service"):
+        try:
+            target.service_control("stop", bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{bad} was not refused")
+    try:
+        target.service_control("explode", "qnx-heartbeat")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown action was not refused")
+
+
+def test_service_control_tool_against_mock():
+    # The MCP tool itself, against the cached mock target.
+    res = qnx_service_control(action="status", service="qnx-heartbeat")
+    assert res["service"] == "qnx-heartbeat"
+    assert res["state"] in ("running", "stopped")
+    res = qnx_service_control(action="start", service="qnx-heartbeat")
+    assert res["state"] == "running" and res["pid"] is not None
+    res = qnx_service_control(action="stop", service="qnx-heartbeat")
+    assert res["state"] == "stopped" and res["pid"] is None
+
+
 if __name__ == "__main__":
     test_parse_pidin_dedupes_threads()
     test_parse_pidin_info()
     test_parse_showmem()
     test_tools_against_mock()
-    print("All Phase 1 tests passed.")
+    test_service_control_mock()
+    test_service_control_refuses_protected_and_unknown()
+    test_service_control_tool_against_mock()
+    print("All Phase 1–3 tests passed.")
